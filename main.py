@@ -10,7 +10,7 @@ import json
 import random
 from typing import Generator, List, Union
 
-REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-8500it-v08"
+REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-8500it-v09"
 
 model = None
 tokenizer = None
