@@ -19,46 +19,9 @@
     <meta property="twitter:description" content="Talk with an AI trained on interactions from the CoralMC Minecraft Bedwars Lobby">
     <meta property="twitter:image" content="https://i.redd.it/pmokvs29xl071.png">
 
-    <script>
-        function loadLocalTailwind() {
-            if (window.tailwind || window.__tailwindFallbackLoading) return;
-            window.__tailwindFallbackLoading = true;
-            document.write('<script src="/js/tailwind.cdn.js"><\/script>');
-        }
-    </script>
-    <script src="https://cdn.tailwindcss.com" onerror="loadLocalTailwind()"></script>
-    <script>loadLocalTailwind();</script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        mc: {
-                            red: '#FF5555',
-                            gold: '#FFAA00',
-                            yellow: '#FFFF55',
-                            green: '#55FF55',
-                            aqua: '#55FFFF',
-                            blue: '#5555FF',
-                            purple: '#FF55FF',
-                            gray: '#AAAAAA'
-                        }
-                    },
-                    fontFamily: {
-                        minecraft: ["'Minecraft'", 'monospace']
-                    },
-                    keyframes: {
-                        loading: {
-                            '0%, 80%, 100%': { transform: 'scale(0)', opacity: '0.5' },
-                            '40%': { transform: 'scale(1)', opacity: '1' }
-                        }
-                    }
-                }
-            }
-        }
-    </script>
-    <script src="https://unpkg.com/htmx.org@2"></script>
+    <link rel="stylesheet" href="/css/tailwind.css">
     <link rel="stylesheet" href="/css/custom.css">
+    <script src="https://unpkg.com/htmx.org@2"></script>
 </head>
     <body class="font-minecraft min-h-screen flex items-end justify-start p-5 max-md:p-0" style="background-color:#1a1a1a;background-image:linear-gradient(rgba(0,0,0,0.3),rgba(0,0,0,0.3)),url('/assets/background.png');background-size:cover;background-position:center;background-repeat:no-repeat;background-attachment:fixed">
 
