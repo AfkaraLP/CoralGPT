@@ -1,0 +1,71 @@
+html, body {
+    height: 100%;
+}
+
+:root {
+    --chat-message-height: 2.5rem;
+    --chat-message-padding-y: 0.5rem;
+    --chat-message-padding-x: 0.625rem;
+    --chat-line-height: 1.5rem;
+}
+
+@font-face {
+    font-family: 'Minecraft';
+    src: url('/Monocraft.ttf') format('truetype');
+    font-display: swap;
+}
+
+@keyframes loading {
+    0%, 80%, 100% {
+        transform: scale(0);
+        opacity: 0.5;
+    }
+    40% {
+        transform: scale(1);
+        opacity: 1;
+    }
+}
+
+#messages::-webkit-scrollbar {
+    width: 12px;
+    height: 0px;
+}
+#messages::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.4);
+    border: 0;
+    box-shadow: inset 1px 1px 0 #1b1b1b, inset -1px -1px 0 #050505;
+}
+#messages::-webkit-scrollbar-thumb {
+    background-image: linear-gradient(180deg, #4caf50 0%, #55ff55 50%, #3c8f3c 100%);
+    border: 2px solid #0b2e0b;
+    box-shadow: inset 2px 2px 0 #0f410f, inset -2px -2px 0 #082008;
+    border-radius: 0;
+}
+#messages::-webkit-scrollbar-thumb:hover {
+    background-image: linear-gradient(180deg, #5fd45f 0%, #6bff6b 50%, #4faf4f 100%);
+}
+#messages {
+    scrollbar-width: auto;
+    scrollbar-color: #3c8f3c rgba(0, 0, 0, 0.55);
+    max-height: calc(var(--chat-message-height) * 8);
+}
+
+.chat-message {
+    padding: var(--chat-message-padding-y) var(--chat-message-padding-x);
+    line-height: var(--chat-line-height);
+}
+
+.text-shadow-mc {
+    text-shadow: 2px 2px 0px #3f3f3f;
+}
+
+#message-input {
+    font-size: 1rem;
+}
+
+.custom-dropdown .dropdown-options {
+    display: none;
+}
+.custom-dropdown.open .dropdown-options {
+    display: block;
+}
