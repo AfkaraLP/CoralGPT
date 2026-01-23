@@ -54,7 +54,8 @@ function rebuildHistoryFromDOM() {
         }
     }
 
-    return { history: history.slice(-26), last_message: lastMessage };
+    const length = Math.floor(Math.random() * 8) + 5;
+    return { history: history.slice(-length), last_message: lastMessage };
 }
 
 function forceGenerate() {
