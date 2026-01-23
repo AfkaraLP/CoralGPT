@@ -19,7 +19,15 @@
     <meta property="twitter:description" content="Talk with an AI trained on interactions from the CoralMC Minecraft Bedwars Lobby">
     <meta property="twitter:image" content="https://i.redd.it/pmokvs29xl071.png">
 
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        function loadLocalTailwind() {
+            if (window.tailwind || window.__tailwindFallbackLoading) return;
+            window.__tailwindFallbackLoading = true;
+            document.write('<script src="/js/tailwind.cdn.js"><\/script>');
+        }
+    </script>
+    <script src="https://cdn.tailwindcss.com" onerror="loadLocalTailwind()"></script>
+    <script>loadLocalTailwind();</script>
     <script>
         tailwind.config = {
             theme: {
