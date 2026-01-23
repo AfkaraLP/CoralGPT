@@ -175,3 +175,9 @@ pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
 
+# Node / web app
+node_modules/
+
+# OS cruft
+.DS_Store
+frontend/.DS_Store

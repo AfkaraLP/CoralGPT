@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CoralGPT Chat</title>
+
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://coralgpt.afkara.dev/">
+    <meta property="og:title" content="Minecraft Chat Simulator">
+    <meta property="og:description" content="Talk with an AI trained on interactions from the CoralMC Minecraft Bedwars Lobby">
+    <meta property="og:image" content="https://i.redd.it/pmokvs29xl071.png">
+
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image">
+    <meta property="twitter:url" content="https://coralgpt.afkara.dev/">
+    <meta property="twitter:title" content="Minecraft Chat Simulator">
+    <meta property="twitter:description" content="Talk with an AI trained on interactions from the CoralMC Minecraft Bedwars Lobby">
+    <meta property="twitter:image" content="https://i.redd.it/pmokvs29xl071.png">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        mc: {
+                            red: '#FF5555',
+                            gold: '#FFAA00',
+                            yellow: '#FFFF55',
+                            green: '#55FF55',
+                            aqua: '#55FFFF',
+                            blue: '#5555FF',
+                            purple: '#FF55FF',
+                            gray: '#AAAAAA'
+                        }
+                    },
+                    fontFamily: {
+                        minecraft: ["'Minecraft'", 'monospace']
+                    },
+                    keyframes: {
+                        loading: {
+                            '0%, 80%, 100%': { transform: 'scale(0)', opacity: '0.5' },
+                            '40%': { transform: 'scale(1)', opacity: '1' }
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <script src="https://unpkg.com/htmx.org@2"></script>
+    <link rel="stylesheet" href="/css/custom.css">
+</head>
+    <body class="font-minecraft min-h-screen flex items-end justify-start p-5 max-md:p-0" style="background-color:#1a1a1a;background-image:linear-gradient(rgba(0,0,0,0.3),rgba(0,0,0,0.3)),url('/assets/background.png');background-size:cover;background-position:center;background-repeat:no-repeat;background-attachment:fixed">
+
+    <div class="w-full max-w-[780px] flex flex-col gap-2.5 max-h-[65vh] max-md:max-w-full max-md:max-h-[70vh] max-md:p-2.5">
+        <!-- Top bar -->
+        <div class="py-2 flex flex-col gap-2.5 max-md:gap-2">
+            <div class="flex items-center justify-between gap-2.5 max-md:flex-wrap max-md:gap-1.5">
+                <input type="text" id="username-input"
+                    class="bg-black/50 border-2 border-transparent outline-none text-mc-green px-2.5 py-2.5 font-minecraft font-bold text-base w-[150px] h-11 max-md:w-[115px] max-md:text-sm max-md:py-2 max-md:h-10 placeholder:text-mc-gray placeholder:font-bold"
+                    placeholder="Notch" value="Notch" maxlength="16">
+                <div class="flex gap-2.5 items-center max-md:gap-1.5">
+                    <button id="generate-btn" class="bg-black/50 border-2 border-transparent text-mc-yellow px-4 py-2.5 font-minecraft cursor-pointer font-bold text-base uppercase min-w-[80px] flex items-center justify-center hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed h-11 max-md:min-w-[70px] max-md:text-sm max-md:px-3 max-md:py-2 max-md:h-10" onclick="handleGenerateClick()">Continue Chat</button>
+                    <button id="reset-btn" class="bg-black/50 border-2 border-transparent text-white px-4 py-2.5 font-minecraft cursor-pointer font-bold text-base uppercase min-w-[80px] flex items-center justify-center hover:bg-white/20 h-11 max-md:min-w-[70px] max-md:text-sm max-md:px-3 max-md:py-2 max-md:h-10" onclick="clearChat()">Reset</button>
+                </div>
+            </div>
+            <div class="flex items-center justify-between gap-2.5 max-md:flex-wrap max-md:gap-1.5">
+                <div class="flex items-center gap-2 cursor-pointer bg-black/50 p-1 min-h-[44px] min-w-[80px] justify-center max-md:p-0.5 max-md:min-h-[40px] max-md:gap-1.5" onclick="toggleAutoContinue()">
+                    <span class="font-minecraft text-base font-bold uppercase text-mc-gray pl-2 max-md:text-sm">AUTO-CHAT:</span>
+                    <div id="toggle-off" class="px-2 py-1.5 font-minecraft text-base font-bold uppercase border-2 border-mc-red text-mc-red bg-[rgba(255,85,85,0.1)] flex items-center justify-center min-h-[38px] max-md:min-h-[34px] max-md:text-sm">OFF</div>
+                    <div id="toggle-on" class="hidden px-2 py-1.5 font-minecraft text-base font-bold uppercase border-2 border-mc-green text-mc-green bg-[rgba(85,255,85,0.1)] flex items-center justify-center min-h-[38px] max-md:min-h-[34px] max-md:text-sm">ON</div>
+                </div>
+                <div class="custom-dropdown relative inline-block">
+                    <div class="bg-black/50 border-none text-white px-2.5 py-2 font-minecraft cursor-pointer font-bold text-base uppercase min-w-[80px] h-11 flex items-center justify-between hover:bg-white/20" id="dropdown-selected">
+                        EN
+                        <span class="text-[10px] ml-1 transition-transform duration-200">&#9660;</span>
+                    </div>
+                    <div class="dropdown-options absolute top-full left-0 right-0 bg-black/80 border-2 border-[#555] border-t-0 max-h-[200px] overflow-y-auto z-50" id="dropdown-options">
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="en">EN</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="it">IT</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="fr">FR</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="es">ES</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="de">DE</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="pt">PT</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="ru">RU</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="zh">ZH</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="ja">JA</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="ko">KO</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="ar">AR</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20" data-value="hi">HI</div>
+                        <div class="dropdown-option px-2.5 py-2 text-white font-minecraft text-base font-bold uppercase cursor-pointer border-b border-white/10 hover:bg-white/20 border-b-0" data-value="nl">NL</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Messages -->
+        <div id="messages" class="flex-1 overflow-y-auto overflow-x-hidden text-base leading-tight w-full max-md:text-sm">
+            <div id="empty-state" class="chat-message bg-black/50 text-mc-gray italic text-base">It&apos;s so empty here... say something!</div>
+        </div>
+
+        <!-- Input area -->
+        <div class="py-2.5 flex gap-2.5 items-center max-md:py-2 max-md:flex-wrap">
+            <input type="text" id="message-input"
+                class="flex-1 bg-black/50 border-none outline-none text-white px-2.5 py-2.5 font-minecraft text-base max-md:text-sm max-md:py-2 min-h-[44px]"
+                placeholder="Press Enter to chat..." autocomplete="off" maxlength="100">
+            <button id="send-btn" class="bg-black/50 border-none text-white px-4 py-2.5 font-minecraft cursor-pointer font-bold text-base min-w-[80px] flex items-center justify-center hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed max-md:text-sm max-md:py-2 min-h-[44px]">SEND</button>
+        </div>
+        <div id="typing-area" class="text-mc-gray italic text-sm pl-1 h-5"></div>
+    </div>
+
+    <script type="module" src="/js/main.js"></script>
+</body>
+</html>

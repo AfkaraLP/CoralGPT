@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
 import torch
@@ -8,6 +9,8 @@ import threading
 import sys
 import json
 import random
+import html
+import re
 from typing import Generator, List, Union
 
 REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-8500it-v09"
@@ -37,7 +40,12 @@ app = FastAPI()
 
 @app.get("/")
 async def read_root():
-    return FileResponse("minecraftchat.html")
+    return FileResponse("frontend/index.html")
+
+
+app.mount("/css", StaticFiles(directory="frontend/css"), name="css")
+app.mount("/js", StaticFiles(directory="frontend/js"), name="js")
+app.mount("/assets", StaticFiles(directory="frontend/assets"), name="assets")
 
 
 @app.get("/Monocraft.ttf")
@@ -309,6 +317,124 @@ def stream_model(prompt: str, seed: int) -> Generator[str, None, None]:
         yield f"data: {json.dumps({'token': text})}\n\n"
     yield f"data: {json.dumps({'done': True})}\n\n"
     print("Streaming generation completed.", file=sys.stderr)
+
+
+MC_COLORS = ["red", "gold", "yellow", "green", "aqua", "blue", "purple", "gray"]
+
+
+def get_color_class(username: str) -> str:
+    """Hash username to a Tailwind color class"""
+    h = 0
+    for ch in username:
+        h = ord(ch) + ((h << 5) - h)
+    return f"text-mc-{MC_COLORS[abs(h) % len(MC_COLORS)]}"
+
+
+def render_message_html(username: str, text: str) -> str:
+    """Build an HTML div for a single chat message"""
+    color_class = get_color_class(username)
+    safe_user = html.escape(username)
+    safe_text = html.escape(text)
+    return (
+        f'<div class="chat-message group relative bg-black/50 break-words text-white text-shadow-mc text-base" data-msg>'
+        f'<span class="font-bold {color_class}">[{safe_user}]</span>: '
+        f"<span>{safe_text}</span>"
+        f'<button class="absolute right-0 top-0 bottom-0 text-[10px] bg-red-900/70 text-white px-2 opacity-0 group-hover:opacity-100 cursor-pointer font-minecraft h-full flex items-center" '
+        f"onclick=\"this.closest('[data-msg]').remove()\">x</button>"
+        f"</div>"
+    )
+
+
+def parse_chat_line(line: str):
+    """Parse a [username]: message line, returns (username, text) or None"""
+    match = re.match(r"^\[([^\]]+)\][;:]\s*(.*)$", line)
+    if not match:
+        return None
+    username = match.group(1).strip()
+    text = match.group(2).strip()
+    if not username or not text:
+        return None
+    # Filter non-ASCII
+    username = "".join(c for c in username if ord(c) < 128)
+    text = "".join(c for c in text if ord(c) < 128)
+    if not username or len(username) > 50:
+        return None
+    return (username, text)
+
+
+def stream_html_messages(prompt: str, seed: int) -> Generator[str, None, None]:
+    """
+    Wraps stream_model, accumulates tokens, parses complete chat lines,
+    and yields SSE events containing rendered HTML divs.
+    """
+    buffer = ""
+    emitted_lines = set()
+
+    for sse_chunk in stream_model(prompt, seed):
+        # Parse the SSE data line from stream_model
+        if not sse_chunk.startswith("data: "):
+            continue
+        try:
+            data = json.loads(sse_chunk[6:].strip())
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+        if data.get("done"):
+            break
+
+        token = data.get("token", "")
+        buffer += token
+
+        # Check for complete lines
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            parsed = parse_chat_line(line)
+            if parsed and line not in emitted_lines:
+                emitted_lines.add(line)
+                username, text = parsed
+                msg_html = render_message_html(username, text)
+                yield f"event: message\ndata: {msg_html}\n\n"
+
+    # Handle any remaining content in buffer
+    remaining = buffer.strip()
+    if remaining:
+        parsed = parse_chat_line(remaining)
+        if parsed and remaining not in emitted_lines:
+            username, text = parsed
+            msg_html = render_message_html(username, text)
+            yield f"event: message\ndata: {msg_html}\n\n"
+
+    yield "event: done\ndata: \n\n"
+
+
+@app.post("/chat-stream")
+def chat_stream(req: ContinueRequest):
+    """Stream HTML message divs as SSE events"""
+    cleaned_history = validate_chat_request(req.history, req.last_message)
+
+    if req.last_message:
+        print(
+            f"[CHAT-STREAM] Message from {req.last_message.username}: {req.last_message.message}",
+            file=sys.stderr,
+        )
+    else:
+        print("[CHAT-STREAM] Initial generation", file=sys.stderr)
+
+    seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
+    prompt = build_continuation_prompt_structured(cleaned_history, req.last_message)
+
+    return StreamingResponse(
+        stream_html_messages(prompt, seed),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
 
 
 @app.post(
