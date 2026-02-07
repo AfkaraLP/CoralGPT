@@ -13,7 +13,7 @@ import html
 import re
 from typing import Generator, List, Union
 
-REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-8500it-v09"
+REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-1800it-8batch-v12"
 
 model = None
 tokenizer = None
@@ -197,59 +197,46 @@ def validate_chat_request(
 def build_continuation_prompt_structured(
     history: List[ChatMessage], last_message: Union[ChatMessage, None]
 ) -> str:
-    """Build continuation prompt using structured data"""
+    """Build continuation prompt using structured data per v12 prompting guide"""
+    # Case 1: Unconditional Chat Generation (Creative Mode)
     if not history and not last_message:
-        return (
-            "<start_of_turn>system\n"
-            "generate a realistic coralmc chat snippet without"
-            "create a natural conversation between multiple users in the style of a coralmc chat. IMPORTANT: Always format messages as [user]: message.\n"
-            "<end_of_turn>\n"
-            "<start_of_turn>user\n<end_of_turn>\n"
-            "<start_of_turn>model\n"
-        )
+        messages = [{"role": "user", "content": "Generate a CoralMC chat snippet"}]
+    # Case 2: Conversation Continuation
+    else:
+        user_content = "Continue the conversation"
 
-    if not history and last_message:
-        return (
-            "<start_of_turn>system\n"
-            "above is the history of coralmc chat"
-            f"you will now see a message by {last_message.username}\n"
-            "based on that write how the chat might continue\n"
-            "<end_of_turn>\n"
-            f"<start_of_turn>user\n{last_message.message}<end_of_turn>\n"
-            "<start_of_turn>model\n"
-        )
+        # Build system prompt with context
+        if not history and last_message:
+            # Just last_message, no history
+            system_content = (
+                f"Context:\n[{last_message.username}]: {last_message.message}\n"
+                f"### Next Message: [{last_message.username}]: {last_message.message}\n"
+                "### Continue Chat:"
+            )
+        elif not last_message:
+            # History but no last_message - use last history item
+            last_msg = history[-1]
 
-    if not last_message:
-        if not history:
-            return (
-                "<start_of_turn>system\n"
-                "generate a realistic coralmc chat snippet"
-                "create a natural conversation between multiple users in the style of a coralmc chat. IMPORTANT: Always format messages as [user]: message.\n"
-                "<end_of_turn>\n"
-                "<start_of_turn>user\n<end_of_turn>\n"
-                "<start_of_turn>model\n"
+            history_str = format_history_from_messages(history)
+            system_content = (
+                f"Context:\n{history_str}\n"
+                f"### Next Message: [{last_msg.username}]: {last_msg.message}\n"
+                "### Continue Chat:"
+            )
+        else:
+            # Standard case: both history and last_message
+            history_str = format_history_from_messages(history)
+            system_content = (
+                f"Context:\n{history_str}\n"
+                f"### Next Message: [{last_message.username}]: {last_message.message}\n"
+                "### Continue Chat:"
             )
 
-        last_message = history[-1]
-        history_without_last = history[:-1]
-        history_str = format_history_from_messages(history_without_last)
+        messages = [
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_content},
+        ]
 
-        return (
-            "<start_of_turn>system\n"
-            f"{history_str}\n\nabove is the history of coralmc chat\n"
-            f"you will now see a message by {last_message.username}\n"
-            "based on that write how the chat might continue\n"
-            "<end_of_turn>\n"
-            f"<start_of_turn>user\n{last_message.message}<end_of_turn>\n"
-            "<start_of_turn>model\n"
-        )
-
-    history_str = format_history_from_messages(history)
-    system_content = f"{history_str}\n\nabove is the history of coralmc chat\nyou will now see a message by {last_message.username}\nbased on that write how the chat might continue"
-    messages = [
-        {"role": "system", "content": system_content},
-        {"role": "user", "content": last_message.message},
-    ]
     text = tokenizer.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     ).removeprefix("<bos>")
@@ -259,27 +246,32 @@ def build_continuation_prompt_structured(
 def build_respond_prompt_structured(
     history: List[ChatMessage], last_message: ChatMessage, responder_username: str
 ) -> str:
-    """Build respond prompt using structured data"""
+    """Build respond prompt using structured data per v12 prompting guide"""
+    user_content = "Generate response"
+
+    # Build system prompt with context and next speaker
     if not history:
-        return (
-            "<start_of_turn>system\n"
-            f"you will now see a message by {last_message.username}\n"
-            f"respond to it as {responder_username}\n"
-            "<end_of_turn>\n"
-            f"<start_of_turn>user\n{last_message.message}<end_of_turn>\n"
-            "<start_of_turn>model\n"
+        system_content = (
+            f"Context:\n\n"
+            f"### Next Message: [{last_message.username}]: {last_message.message}\n"
+            f"### Next Speaker: [{responder_username}]"
+        )
+    else:
+        history_str = format_history_from_messages(history)
+        system_content = (
+            f"Context:\n{history_str}\n"
+            f"### Next Message: [{last_message.username}]: {last_message.message}\n"
+            f"### Next Speaker: [{responder_username}]"
         )
 
-    history_str = format_history_from_messages(history)
-    return (
-        "<start_of_turn>system\n"
-        f"{history_str}\n\nabove is the history of coralmc chat\n"
-        f"you will now see a message by {last_message.username}\n"
-        f"respond to it as {responder_username}\n"
-        "<end_of_turn>\n"
-        f"<start_of_turn>user\n{last_message.message}<end_of_turn>\n"
-        "<start_of_turn>model\n"
-    )
+    messages = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": user_content},
+    ]
+    text = tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    ).removeprefix("<bos>")
+    return text
 
 
 def stream_model(prompt: str, seed: int) -> Generator[str, None, None]:
