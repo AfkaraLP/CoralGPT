@@ -1,6 +1,21 @@
-import { startGeneration, cancelGeneration, getIsGenerating } from './stream.js';
-import { showToast, toggleAutoContinue, updateUserActivity, setAutoContinueCallback, initDropdown, clearEmptyState, setEmptyStateIfNeeded } from './ui.js';
-import { translations, currentLanguage, updateLanguage } from './i18n.js';
+import { startGeneration, cancelGeneration, getIsGenerating } from './stream.js?v=3';
+import { showToast, toggleAutoContinue, updateUserActivity, setAutoContinueCallback, initDropdown, clearEmptyState, setEmptyStateIfNeeded } from './ui.js?v=3';
+import { translations, currentLanguage, updateLanguage } from './i18n.js?v=3';
+
+// Keep the layout pinned to the visual viewport so the on-screen keyboard
+// never hides the chat input (works in all mobile browsers, unlike
+// interactive-widget=resizes-content which is Chromium-only).
+const vv = window.visualViewport;
+if (vv) {
+    const syncViewport = () => {
+        document.body.style.minHeight = vv.height + 'px';
+        document.body.style.height = vv.height + 'px';
+        window.scrollTo(0, 0);
+    };
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    syncViewport();
+}
 
 const MC_COLORS = ['red', 'gold', 'yellow', 'green', 'aqua', 'blue', 'purple', 'gray'];
 

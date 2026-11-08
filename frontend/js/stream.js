@@ -1,5 +1,5 @@
-import { showToast, clearInactivityTimer, updateUserActivity, clearEmptyState, setEmptyStateIfNeeded } from './ui.js';
-import { translations, currentLanguage } from './i18n.js';
+import { showToast, clearInactivityTimer, updateUserActivity, clearEmptyState, setEmptyStateIfNeeded } from './ui.js?v=3';
+import { translations, currentLanguage } from './i18n.js?v=3';
 
 let isGenerating = false;
 let currentController = null;
@@ -13,12 +13,13 @@ function setGenerateButtonState(generating) {
     const btn = document.getElementById('generate-btn');
     if (!btn) return;
 
+    const t = translations[currentLanguage];
     if (generating) {
-        btn.textContent = 'Cancel';
+        btn.textContent = t?.cancel || 'CANCEL';
         btn.classList.remove('text-mc-yellow', 'hover:bg-white/20', 'border-transparent', 'bg-black/50');
         btn.classList.add('text-mc-red', 'border-mc-red', 'bg-red-900/60', 'hover:bg-red-900/70');
     } else {
-        btn.textContent = 'Continue Chat';
+        btn.textContent = t?.continueChat || 'Continue Chat';
         btn.classList.add('text-mc-yellow', 'hover:bg-white/20', 'border-transparent', 'bg-black/50');
         btn.classList.remove('text-mc-red', 'border-mc-red', 'bg-red-900/60', 'hover:bg-red-900/70');
     }

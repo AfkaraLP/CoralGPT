@@ -150,15 +150,16 @@ export function updateLanguage(lang) {
     currentLanguage = lang;
     const t = translations[lang];
 
-    const continueBtn = document.getElementById('continue-btn');
-    const cancelBtn = document.getElementById('cancel-btn');
+    const generateBtn = document.getElementById('generate-btn');
     const resetBtn = document.getElementById('reset-btn');
     const sendBtn = document.getElementById('send-btn');
 
-    if (continueBtn) continueBtn.textContent = t.continueChat;
-    if (cancelBtn) cancelBtn.textContent = t.cancel;
+    if (generateBtn) {
+        const isGenerating = generateBtn.classList.contains('text-mc-red');
+        generateBtn.textContent = isGenerating ? t.cancel : t.continueChat;
+    }
     if (resetBtn) resetBtn.textContent = t.reset;
-    if (sendBtn) sendBtn.textContent = t.send;
+    if (sendBtn && !sendBtn.disabled) sendBtn.textContent = t.send;
 
     const usernameInput = document.getElementById('username-input');
     const messageInput = document.getElementById('message-input');

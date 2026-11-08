@@ -40,6 +40,20 @@ def load_model():
 app = FastAPI()
 
 
+@app.middleware("http")
+async def cache_control_middleware(request, call_next):
+    """Cap edge caching for JS/CSS so deploys propagate quickly.
+
+    Cloudflare otherwise applies its default 4h edge TTL to static assets,
+    serving stale JS after every deploy.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith(("/js/", "/css/")):
+        response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
+    return response
+
+
 @app.get("/")
 async def read_root():
     return FileResponse("frontend/index.html")
