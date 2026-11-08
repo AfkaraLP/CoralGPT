@@ -25,48 +25,26 @@ function renderOwnMessage(username, text) {
 
 function rebuildHistoryFromDOM() {
     const msgs = document.querySelectorAll('[data-msg]');
-    const history = [];
-    let lastMessage = null;
+    const messages = [];
 
-    const all = Array.from(msgs);
-    const historyMsgs = all.slice(0, -1);
-    const lastMsgEl = all[all.length - 1];
-
-    historyMsgs.forEach(el => {
+    msgs.forEach(el => {
         const spans = el.querySelectorAll('span');
         if (spans.length >= 2) {
             const userMatch = spans[0].textContent.match(/^\[([^\]]+)\]$/);
             const text = spans[1].textContent.trim();
             if (userMatch && text) {
-                history.push({ username: userMatch[1], message: text });
+                messages.push({ username: userMatch[1], message: text });
             }
         }
     });
 
-    if (lastMsgEl) {
-        const spans = lastMsgEl.querySelectorAll('span');
-        if (spans.length >= 2) {
-            const userMatch = spans[0].textContent.match(/^\[([^\]]+)\]$/);
-            const text = spans[1].textContent.trim();
-            if (userMatch && text) {
-                lastMessage = { username: userMatch[1], message: text };
-            }
-        }
-    }
-
-    const length = Math.floor(Math.random() * 8) + 5;
-    return { history: history.slice(-length), last_message: lastMessage };
+    return messages;
 }
 
 function forceGenerate() {
     if (getIsGenerating()) return;
-    const msgs = document.querySelectorAll('[data-msg]');
-    if (msgs.length === 0) {
-        startGeneration([], null);
-        return;
-    }
-    const { history, last_message } = rebuildHistoryFromDOM();
-    startGeneration(history, last_message);
+    const messages = rebuildHistoryFromDOM();
+    startGeneration(messages);
 }
 
 function validateUsername(username) {
@@ -96,9 +74,8 @@ function sendMessage() {
     msgInput.value = '';
     updateUserActivity(false);
 
-    const { history } = rebuildHistoryFromDOM();
-    const lastMessage = { username: currentUser, message: text };
-    startGeneration(history, lastMessage);
+    const messages = rebuildHistoryFromDOM();
+    startGeneration(messages);
 }
 
 function clearChat() {
@@ -158,5 +135,5 @@ if (initOption) {
 
 // Initial generation on load
 window.addEventListener('load', () => {
-    startGeneration([], null);
+    startGeneration([]);
 });

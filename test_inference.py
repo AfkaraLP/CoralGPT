@@ -1,80 +1,83 @@
-from transformers import AutoModelForCausalLM, AutoTokenizer, TextStreamer
+"""Test script to demonstrate text generation using the Supra-based CoralGPT model.
+
+This script loads a fine-tuned LlamaForCausalLM model and generates text based on
+a predefined chat history using raw [username]: message formatted prompts.
+"""
+
+from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast, TextStreamer
 import torch
 import sys
 
-# Model configuration
-REPO_ID = "AfkaraLP/gemma-3-270M-coralmc-9500it-v06_F16"
+REPO_ID = "AfkaraLP/CoralGPT-Supra-50M-merge-70"
 
 print("Loading model...", file=sys.stderr)
 model = AutoModelForCausalLM.from_pretrained(
     REPO_ID,
-    torch_dtype=torch.float32,  # Use float32 for CPU
+    dtype=torch.float16,
     trust_remote_code=True,
 )
-tokenizer = AutoTokenizer.from_pretrained(REPO_ID)
+tokenizer = PreTrainedTokenizerFast.from_pretrained(REPO_ID)
+if tokenizer.pad_token is None:
+    tokenizer.pad_token = tokenizer.eos_token
 print("Model loaded.", file=sys.stderr)
 
-from pydantic import BaseModel
+TRAINING_WINDOW = 20
 
 
-class ChatMessage(BaseModel):
-    username: str
-    message: str
+def build_prompt(messages):
+    """Build raw text prompt from message list with 20-message sliding window.
+
+    Args:
+        messages: List of (username, message) tuples
+
+    Returns:
+        str: Formatted prompt like "[user]: msg\\n[user]: msg\\n[user]:"
+    """
+    window = messages[-TRAINING_WINDOW:]
+    lines = [f"[{username}]: {msg}" for username, msg in window]
+    return "\n".join(lines)
 
 
-def format_history_from_messages(messages):
-    return "\n".join(f"[{msg.username}]: {msg.message}" for msg in messages)
-
-
-def build_prompt(history, user_input):
-    history_str = format_history_from_messages(history)
-    messages = [
-        {"role": "system", "content": history_str},
-        {"role": "user", "content": user_input},
-    ]
-    text = tokenizer.apply_chat_template(
-        messages,
-        tokenize=False,
-        add_generation_prompt=True,  # Must add for generation
-    ).removeprefix("<bos>")
-    return text
-
-
-# Define history
+# Define chat history as (username, message) tuples
 history = [
-    ChatMessage(username="dxnovan", message="why not me"),
-    ChatMessage(username="SMXLC", message="you added me on coral"),
-    ChatMessage(username="Itz_Summer", message="don't remember"),
-    ChatMessage(username="dxnovan", message="Itz_Summer !"),
-    ChatMessage(username="dxnovan", message="Itz_Summer !!!"),
-    ChatMessage(username="SMXLC", message="why did you accept Zewyh and not me ?"),
-    ChatMessage(username="Itz_Summer", message="he's chill"),
-    ChatMessage(username="Itz_Summer", message="i should text yat"),
-    ChatMessage(username="Itz_Summer", message="ahaha jk"),
-    ChatMessage(
-        username="Th1Alchemyst", message="guys you location italy server speak italy"
-    ),
-    ChatMessage(username="hotdudelet", message="a"),
-    ChatMessage(username="GineZad01", message="ILY"),
-    ChatMessage(username="GineZad01", message="Schiavizzami"),
-    ChatMessage(username="ur_princess", message="manette"),
-    ChatMessage(username="8hi", message="wowowo fermi"),
-    ChatMessage(username="8hi", message="cosa sta succedendo"),
-    ChatMessage(username="ILY24", message=".."),
-    ChatMessage(username="GineZad01", message="Eccolo E' tornato MIO marito"),
-    ChatMessage(username="hotdudelet", message="ciaoo"),
+    ("dxnovan", "why not me"),
+    ("SMXLC", "you added me on coral"),
+    ("Itz_Summer", "don't remember"),
+    ("dxnovan", "Itz_Summer !"),
+    ("dxnovan", "Itz_Summer !!!"),
+    ("SMXLC", "why did you accept Zewyh and not me ?"),
+    ("Itz_Summer", "he's chill"),
+    ("Itz_Summer", "i should text yat"),
+    ("Itz_Summer", "ahaha jk"),
+    ("Th1Alchemyst", "guys you location italy server speak italy"),
+    ("hotdudelet", "a"),
+    ("GineZad01", "ILY"),
+    ("GineZad01", "Schiavizzami"),
+    ("ur_princess", "manette"),
+    ("8hi", "wowowo fermi"),
+    ("8hi", "cosa sta succedendo"),
+    ("ILY24", ".."),
+    ("GineZad01", "Eccolo E' tornato MIO marito"),
+    ("hotdudelet", "ciaoo"),
 ]
 
-user_input = "Itz_Summer plsss"
+# Build prompt ending with [username]: to trigger generation
+prompt = build_prompt(history) + "\n[Afkara]:"
+print(f"Prompt:\n{prompt}\n")
 
-text = build_prompt(history, user_input)
-print(f"Prompt: {text}")
+# Generate text
+generation_kwargs = {
+    "max_new_tokens": 125,
+    "temperature": 0.8,
+    "top_p": 0.90,
+    "top_k": 40,
+    "do_sample": True,
+    "streamer": TextStreamer(tokenizer, skip_prompt=True),
+}
 
+inputs = tokenizer(prompt, return_tensors="pt")
+inputs.pop("token_type_ids", None)
 _ = model.generate(
-    **tokenizer(text, return_tensors="pt").to(model.device),
-    max_new_tokens=125,
-    temperature=1,
-    top_p=0.95,
-    top_k=64,
-    streamer=TextStreamer(tokenizer, skip_prompt=True),
+    **inputs,
+    **generation_kwargs,
 )

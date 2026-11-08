@@ -9,15 +9,13 @@ The model is available on Hugging Face: [AfkaraLP/gemma-3-4b-coralmc-7000it-v05]
 ## Quick Start
 
 1. **Install dependencies**:
-
 ```bash
-pip install fastapi uvicorn pydantic llama-cpp-python
+uv sync
 ```
 
 2. **Run the API**:
-
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8000
+uv run uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
 3. The API will load the model on startup. Watch the console for:

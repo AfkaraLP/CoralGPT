@@ -51,7 +51,7 @@ export function cancelGeneration() {
     showToast('Generation cancelled', 'info', 2000);
 }
 
-export async function startGeneration(history, lastMessage) {
+export async function startGeneration(messages) {
     if (isGenerating) return;
     isGenerating = true;
 
@@ -74,7 +74,7 @@ export async function startGeneration(history, lastMessage) {
 
     try {
         currentController = new AbortController();
-        const requestData = { history, last_message: lastMessage };
+        const requestData = { messages };
 
         const response = await fetch('/chat-stream', {
             method: 'POST',
