@@ -27,8 +27,8 @@ function setGenerateButtonState(generating) {
 function resetUIAfterGeneration() {
     isGenerating = false;
     const sendBtn = document.getElementById('send-btn');
-    document.getElementById('send-btn').disabled = false;
     if (sendBtn) {
+        sendBtn.disabled = false;
         sendBtn.textContent = translations[currentLanguage]?.send || 'SEND';
     }
     document.getElementById('message-input').disabled = false;
@@ -65,12 +65,17 @@ export async function startGeneration(messages) {
 
     clearInactivityTimer();
 
-    generationTimeout = setTimeout(() => {
-        if (isGenerating) {
-            cancelGeneration();
-            showToast('Generation timed out, please try again.', 'error', 3000);
-        }
-    }, 15000);
+    const GENERATION_TIMEOUT_MS = 120000;
+    const resetGenerationTimeout = () => {
+        clearTimeout(generationTimeout);
+        generationTimeout = setTimeout(() => {
+            if (isGenerating) {
+                cancelGeneration();
+                showToast('Generation timed out, please try again.', 'error', 3000);
+            }
+        }, GENERATION_TIMEOUT_MS);
+    };
+    resetGenerationTimeout();
 
     try {
         currentController = new AbortController();
@@ -95,6 +100,7 @@ export async function startGeneration(messages) {
             if (done) break;
 
             buffer += decoder.decode(value, { stream: true });
+            resetGenerationTimeout();
             const lines = buffer.split('\n');
             buffer = lines.pop(); // keep incomplete line
 
