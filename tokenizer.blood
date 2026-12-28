@@ -1,0 +1,187 @@
+namespace coralgpt
+
+// ByteLevel BPE tokenizer port of the HF tokenizer.json of
+// CoralGPT-Supra-50M-merge-70 (vocab 32000, merges 31739).
+// Encode: GPT-2 pre-split regex (pkg/regex PCRE engine) -> byte-unicode map ->
+// greedy lowest-rank BPE merging -> vocab ids. NO BOS is added.
+// Decode: ids -> token strings -> byte-unicode reverse map -> utf8 bytes -> str.
+
+@derive(Eq, Hash)
+struct PairKey {
+    a: str
+    b: str
+}
+
+pub struct Tokenizer {
+    vocab: Map<str, u64>
+    ranks: Map<PairKey, u64>
+    id_to_tok: Vec<str>
+    byte_to_mapped: Vec<str>
+    mapped_cp_to_byte: Map<u64, u64>
+    splitter: regex.PcreMatcher
+}
+
+const GPT2_SPLIT: str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+
+fn build_byte_tables() -> (Vec<str>, Map<u64, u64>) fails { std.Malformed } {
+    let byte_to_mapped: Vec<str> = []
+    let rev: Map<u64, u64> = Map.new()
+    let next_extra: u64 = 256
+    for b in 0..256 {
+        let printable: bool = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)
+        let cp: u64 = if printable { b } else {
+            let e = next_extra
+            next_extra += 1
+            e
+        }
+        let s = ""
+        if cp < 128 {
+            s.push(std.text.from_utf8([cp.to_u8()])?)
+        } else {
+            // 2-byte UTF-8 (all mapped cps are <= 0x143)
+            s.push(std.text.from_utf8([(0xC0 | (cp >> 6)).to_u8(), (0x80 | (cp & 0x3F)).to_u8()])?)
+        }
+        byte_to_mapped.push(s)
+        rev.insert(cp, b)
+    }
+    (byte_to_mapped, rev)
+}
+
+pub fn Tokenizer.load(path: str) -> Tokenizer needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    let m = c.field("model")?
+    let (vocab, ranks) = parse_model_obj(mut m)?
+    let id_to_tok: Vec<str> = []
+    vocab.for_each { tok, id => {
+        while id_to_tok.len() <= id {
+            id_to_tok.push("")
+        }
+        try { let _ = id_to_tok.replace(id, move tok.clone())? } catch { std.NotFound { .. } => {} }
+    }}
+    let (byte_to_mapped, rev) = build_byte_tables()?
+    let splitter = try { regex.compile_pcre(GPT2_SPLIT)? } catch { regex.Refused { .. } => fail std.Malformed { at: 0 } }
+    Tokenizer { vocab, ranks, id_to_tok, byte_to_mapped, mapped_cp_to_byte: rev, splitter }
+}
+
+priv fn parse_model_obj(mut c: std.json.Cursor) -> (Map<str, u64>, Map<PairKey, u64>) fails { std.json.Bad, std.Malformed } {
+    let vocab: Map<str, u64> = Map.new()
+    let ranks: Map<PairKey, u64> = Map.new()
+    loop {
+        let f = c.next_field()?
+        if f is .None { break }
+        let .Some(f) = f else { break }
+        let key = std.text.from_utf8_slice(f.key_raw)?
+        if key == "merges" {
+            let mc = f.value
+            loop {
+                let e = mc.next_elem()?
+                if e is .None { break }
+                let .Some(p) = e else { break }
+                let first: str = ""
+                let second: str = ""
+                let got: u64 = 0
+                loop {
+                    let pe = p.next_elem()?
+                    if pe is .None { break }
+                    let .Some(pc) = pe else { break }
+                    let s = pc.as_str()?
+                    if got == 0 {
+                        first = s
+                    } else {
+                        second = s
+                    }
+                    got += 1
+                }
+                if got != 2 {
+                    fail std.Malformed { at: 0 }
+                }
+                ranks.insert(PairKey { a: first, b: second }, ranks.len())
+            }
+        } else if key == "vocab" {
+            let vc = f.value
+            loop {
+                let fl = vc.next_field()?
+                if fl is .None { break }
+                let .Some(field) = fl else { break }
+                let tok = std.text.from_utf8_slice(field.key_raw)?
+                let id = field.value.as_u64()?
+                vocab.insert(tok, id)
+            }
+        }
+    }
+    (vocab, ranks)
+}
+
+pub fn encode(t: Tokenizer, text: str) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let hay: [u8] = text
+    let at: u64 = 0
+    loop {
+        if at >= hay.len {
+            break
+        }
+        match t.splitter.find_at(hay, at) {
+            .Some(s) => {
+                encode_piece(t, hay[s.lo..s.hi], mut ids)
+                at = if s.hi > at { s.hi } else { at + 1 }
+            }
+            .None => {
+                encode_piece(t, hay[at..at + 1], mut ids)
+                at += 1
+            }
+        }
+    }
+    ids
+}
+
+priv fn encode_piece(t: Tokenizer, piece: [u8], mut ids: Vec<u64>) {
+    let parts: Vec<str> = []
+    for b in piece {
+        let m = try { t.byte_to_mapped.get(b.to_u64())? } catch { std.NotFound { .. } => "" }
+        parts.push(m)
+    }
+    loop {
+        if parts.len() < 2 {
+            break
+        }
+        let best_rank: u64 = std.u64.MAX
+        let best_i: u64 = 0
+        for i in 0..(parts.len() - 1) {
+            let key = PairKey { a: parts[i].clone(), b: parts[i + 1].clone() }
+            match t.ranks.lookup(key) {
+                .Some(r) => {
+                    if r < best_rank {
+                        best_rank = r
+                        best_i = i
+                    }
+                }
+                .None => {}
+            }
+        }
+        if best_rank is std.u64.MAX {
+            break
+        }
+        let merged = "${parts[best_i]}${parts[best_i + 1]}"
+        try { let _ = parts.replace(best_i, move merged)? } catch { std.NotFound { .. } => {} }
+        try { let _ = parts.remove(best_i + 1)? } catch { std.NotFound { .. } => {} }
+    }
+    for p in parts {
+        let id = t.vocab.lookup(p) ?? 3
+        ids.push(id)
+    }
+}
+
+pub fn decode(t: Tokenizer, ids: [u64]) -> str fails { std.NotFound, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        let tok = t.id_to_tok.get(id)?
+        for c in tok.chars() {
+            match t.mapped_cp_to_byte.lookup(c.to_u64()) {
+                .Some(b) => out.push_byte(b.to_u8())
+                .None => {}
+            }
+        }
+    }
+    out.to_str()?
+}

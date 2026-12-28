@@ -1,225 +1,37 @@
-# CoralMC Chat Model API
+# CoralGPT — Blood inference server
 
-This API serves the **CoralMC chat model**, trained on real multiplayer server chat logs. It can **simulate chat continuation** or **respond as a specific user**.
+The CoralGPT chat/inference server, rewritten in [Blood](https://github.com/anomalyco/blood). Serves the Minecraft-chat-style model (`AfkaraLP/CoralGPT-Supra-50M-merge-70`) over an SSE chat-stream endpoint and ships the web frontend directly from the binary.
 
-The model is available on Hugging Face: [AfkaraLP/gemma-3-4b-coralmc-7000it-v05](https://huggingface.co/AfkaraLP/gemma-3-4b-coralmc-7000it-v05). Newer versions of the model will be trained as more data is collected. A blog post with insights on the model's creation will be published soon.
+The old Python/uvicorn implementation (`main.py`) has been removed; this Blood server replaces it (see `inference/main.py` history for the original).
 
----
+## Layout
 
-## Quick Start
+- `package.blood` — Blood package manifest (deps: `http`, `regex`)
+- `server.blood` — HTTP server, routes (`GET /`, `POST /chat-stream`)
+- `model.blood` — safetensors loading + forward pass
+- `tokenizer.blood` — tokenizer
+- `chat.blood` — prompt building / message rendering
+- `stream.blood` — SSE streaming
+- `bench.blood` — standalone throughput benchmark (`coralgpt.bench.main`)
+- `frontend/`, `assets/` — web UI served by the binary
 
-1. **Install dependencies**:
-```bash
-uv sync
+## Build & run
+
+```sh
+blood pkg lock
+blood build coralgpt.main --release   # produces ./coralgpt
+./coralgpt                            # listens on 127.0.0.1:8111
 ```
 
-2. **Run the API**:
-```bash
-uv run uvicorn main:app --host 0.0.0.0 --port 8000
+Deployed on protogen as `coralgpt.service` (drop-in `90-blood.conf` points ExecStart at the built binary); public via Caddy at `coralgpt.afkara.dev`.
+
+Model weights (`model.f16.safetensors`, ~99MB) are not in the repo — they live in the HF cache and on the server.
+
+## Bench
+
+```sh
+blood build coralgpt.bench.main --release -o ./bench
+./bench
 ```
 
-3. The API will load the model on startup. Watch the console for:
-
-```
-Loading model from repo 'AfkaraLP/gemma-3-4b-coralmc-7000it-v05'...
-Model loaded successfully.
-Service ready. Listening for requests...
-```
-
-4. You can now send POST requests to `/continue` or `/respond` with structured JSON data.
-
----
-
-## Endpoints
-
-### 1. **Chat Continuation**
-
-**POST** `/continue`
-
-Simulates how the chat might naturally continue after a message.
-
-**Request Body**:
-
-```json
-{
-  "history": [
-    {"username": "Alex", "message": "anyone online?"},
-    {"username": "Bea", "message": "yeah what's up"}
-  ],
-  "last_message": {"username": "Kai", "message": "I can help if you have materials"},
-  "seed": 12345
-}
-```
-
-**Response**: Streamed JSON tokens via **Server-Sent Events (SSE)**:
-
-```json
-{"token": "[Alex]: nice meet at spawn"}
-{"token": "[Bea]: I’ll grab wood"}
-{"token": "[Kai]: cool coming now"}
-{"done": true}
-```
-
----
-
-### 2. **Respond as Specific User**
-
-**POST** `/respond`
-
-Model writes a single reply **as a specific target user**.
-
-**Request Body**:
-
-```json
-{
-  "history": [
-    {"username": "Alex", "message": "anyone online?"},
-    {"username": "Bea", "message": "yeah what's up"}
-  ],
-  "last_message": {"username": "Kai", "message": "server lagging again"},
-  "responder_username": "Alex",
-  "seed": 12345
-}
-```
-
-**Response**: Streamed SSE tokens:
-
-```json
-{"token": "ugh yeah TPS is dying"}
-{"done": true}
-```
-
----
-
-## Prompting Guide
-
-The model works best with **structured chat history**. Incorrect formatting reduces output quality.
-
-### Message Format
-
-```
-[username]: message text
-```
-
-Multiple messages form the **chat history** joined by newlines.
-
----
-
-### Task 1: Chat Continuation
-
-**System Prompt Structure**:
-
-```
-[UserA]: message
-[UserB]: message
-...
-[UserN]: message
-
-above is the history of coralmc chat
-you will now see a message by NextUser
-based on that write how the chat might continue
-```
-
-**User Prompt**:
-
-```
-Message from NextUser
-```
-
-**Model Output**: Several following chat lines.
-
-**Use Case**: When simulating **natural chat flow**.
-
----
-
-### Task 2: Respond as Specific User
-
-**System Prompt Structure**:
-
-```
-[UserA]: message
-[UserB]: message
-...
-[UserN]: message
-
-above is the history of coralmc chat
-you will now see a message by NextUser
-respond to it as TargetUser
-```
-
-**User Prompt**:
-
-```
-Message from NextUser
-```
-
-**Model Output**: Single reply as TargetUser.
-
-**Use Case**: When you want a **specific user response in-character**.
-
----
-
-### Style Expectations
-
-* Short, informal chat lines
-* Multiplayer server tone
-* No narration
-* No emojis unless already present in history
-* Preserve usernames in brackets
-
----
-
-### Example: Continuation
-
-**System**:
-
-```
-[Alex]: anyone online?
-[Bea]: yeah what's up
-[Alex]: need help building spawn
-
-above is the history of coralmc chat
-you will now see a message by Kai
-based on that write how the chat might continue
-```
-
-**User**:
-
-```
-I can help if you have materials
-```
-
-**Assistant**:
-
-```
-[Alex]: nice meet at spawn
-[Bea]: I’ll grab wood
-[Kai]: cool coming now
-```
-
----
-
-### Example: Respond as Specific User
-
-**System**:
-
-```
-[Alex]: anyone online?
-[Bea]: yeah what's up
-
-above is the history of coralmc chat
-you will now see a message by Kai
-respond to it as Alex
-```
-
-**User**:
-
-```
-server lagging again
-```
-
-**Assistant**:
-
-```
-ugh yeah TPS is dying
-```
+Reference numbers (protogen, release, 64 tokens, temp 0.8): prefill ~293ms, decode ~46.5 tok/s (blood 0.0.26; unchanged vs 0.0.24, model load ~30% faster warm).

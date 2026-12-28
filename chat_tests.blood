@@ -1,0 +1,74 @@
+namespace coralgpt
+
+fn msg(move username: str, move message: str) -> ChatMessage {
+    ChatMessage { username, message }
+}
+
+test "build_prompt basic" {
+    let messages = [msg("Kai", "anyone online?"), msg("Bea", "yeah what's up"), msg("Kai", "need help building spawn")]
+    assert build_prompt(messages) == "[Kai]: anyone online?\n[Bea]: yeah what's up\n[Kai]:"
+}
+
+test "build_prompt empty" {
+    assert build_prompt([]) == "["
+}
+
+test "build_prompt window truncates to 20" {
+    let messages: Vec<ChatMessage> = []
+    for i in 0..25 {
+        messages.push(msg("u${i}", "m${i}"))
+    }
+    let prompt = build_prompt(messages)
+    assert prompt.starts_with("[u5]: m5\n")
+    assert prompt.ends_with("\n[u24]:")
+    assert !prompt.contains("u4]:")
+}
+
+test "color classes match the python reference" {
+    assert get_color_class("Kai") == "text-mc-green"
+    assert get_color_class("Alex") == "text-mc-purple"
+    assert get_color_class("Bea") == "text-mc-purple"
+    assert get_color_class("Steve_2010") == "text-mc-gold"
+    assert get_color_class("xXNoScopeXx") == "text-mc-green"
+    assert get_color_class("verylongusername_1234567890abcd") == "text-mc-aqua"
+    assert get_color_class("a") == "text-mc-gold"
+    assert get_color_class("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") == "text-mc-red"
+}
+
+test "parses chat lines" {
+    let a = parse_chat_line("[Kai]: hello there")
+    assert a is .Some(ChatLine { username: "Kai", text: "hello there" })
+    let b = parse_chat_line("[Bea]; hi")
+    assert b is .Some(ChatLine { username: "Bea", text: "hi" })
+    let c = parse_chat_line("[  sp ace  ]:  trimmed text  ")
+    assert c is .Some(ChatLine { username: "sp ace", text: "trimmed text" })
+    let d = parse_chat_line("[uni\u{2728}name]: text")
+    assert d is .Some(ChatLine { username: "uniname", text: "text" })
+    let e = parse_chat_line("[u]: caf\u{e9} \u{2615} stuff")
+    assert e is .Some(ChatLine { username: "u", text: "caf  stuff" })
+    assert parse_chat_line("[X]:") is .None
+    assert parse_chat_line("[X]:   ") is .None
+    assert parse_chat_line("no brackets") is .None
+    assert parse_chat_line("[no close: hi") is .None
+    assert parse_chat_line("[]: empty") is .None
+}
+
+test "detects special char repetition" {
+    assert check_special_char_repetition("normal text") == false
+    assert check_special_char_repetition("wow (((( weird") == true
+    assert check_special_char_repetition("wow )))) weird") == true
+    assert check_special_char_repetition("hmm :::: hmm") == true
+    assert check_special_char_repetition("hmm ()() hmm") == true
+    assert check_special_char_repetition("hmm ????????? hmm") == true
+    assert check_special_char_repetition("hmm ><------ hmm") == true
+    assert check_special_char_repetition("single ( paren") == false
+}
+
+test "escapes html" {
+    assert html_escape("<b class=\"x\">&'y'</b>") == "&lt;b class=&quot;x&quot;&gt;&amp;&#x27;y&#x27;&lt;/b&gt;"
+}
+
+test "render_message_html matches python" {
+    let got = render_message_html("Kai", "hello there")
+    assert got == "<div class=\"chat-message group relative bg-black/50 break-words text-white text-shadow-mc text-base\" data-msg><span class=\"font-bold text-mc-green\">[Kai]</span>: <span>hello there</span><button class=\"absolute right-0 top-0 bottom-0 text-[10px] bg-red-900/70 text-white px-2 opacity-0 group-hover:opacity-100 cursor-pointer font-minecraft h-full flex items-center\" onclick=\"this.closest('[data-msg]').remove()\">x</button></div>"
+}

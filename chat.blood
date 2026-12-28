@@ -1,0 +1,161 @@
+namespace coralgpt
+
+// Chat request/response types and prompt/HTML helpers.
+// Port of ~/CoralGPT/inference/main.py string logic, kept behavior-exact.
+
+@derive(std.Json)
+pub struct ChatMessage {
+    pub username: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct ChatRequest {
+    pub messages: Vec<ChatMessage>
+    pub seed: Option<i64>
+}
+
+pub struct ChatLine {
+    pub username: str
+    pub text: str
+}
+
+const TRAINING_WINDOW: u64 = 20
+
+const MC_COLORS: [str; 8] = ["red", "gold", "yellow", "green", "aqua", "blue", "purple", "gray"]
+
+pub fn build_prompt(messages: [ChatMessage]) -> str {
+    if messages.len() == 0 {
+        return "["
+    }
+    let start = if messages.len() > TRAINING_WINDOW { messages.len() - TRAINING_WINDOW } else { 0 }
+    let window = messages[start..messages.len]
+    let lines: Vec<str> = []
+    for i in 0..window.len {
+        let m = window[i]
+        if i == window.len - 1 {
+            lines.push("[${m.username}]:")
+        } else {
+            lines.push("[${m.username}]: ${m.message}")
+        }
+    }
+    let joined: str = std.text.join(lines, "\n")
+    joined
+}
+
+pub fn check_special_char_repetition(text: str) -> bool {
+    if text.contains("((((") || text.contains("))))") {
+        return true
+    }
+    text.contains("::::") || text.contains(";;;;") || text.contains("////")
+        || text.contains("[][]") || text.contains("()()") || text.contains("?????????")
+        || text.contains("!!!!!!!!") || text.contains("><------")
+}
+
+// Exact port of the Python color hash:
+// h = ord(c) + ((h << 5) - h)  (unbounded in Python), color = MC_COLORS[abs(h) % 8].
+// Python's exact integer for a <=50-char name fits in (-2^248, 2^248), so 256-bit
+// two's-complement wrapping arithmetic reproduces both sign and abs(h) % 8 exactly.
+pub fn get_color_class(username: str) -> str {
+    let bucket = color_bucket(username)
+    "text-mc-${MC_COLORS[bucket]}"
+}
+
+@overflow(wrap)
+priv fn color_bucket(username: str) -> u64 {
+    let h = [0u64, 0, 0, 0]
+    for c in username.chars() {
+        // h << 5 with 256-bit wrap: shift each limb, lose the top 5 bits of limb 3.
+        let sh = [0u64, 0, 0, 0]
+        sh[0] = h[0] << 5
+        sh[1] = (h[1] << 5) | (h[0] >> 59)
+        sh[2] = (h[2] << 5) | (h[1] >> 59)
+        sh[3] = (h[3] << 5) | (h[2] >> 59)
+        // (h << 5) - h, per limb with borrow, 256-bit wrap
+        let d = [0u64, 0, 0, 0]
+        d[0] = sh[0] - h[0]
+        d[1] = sh[1] - h[1] - (if sh[0] < h[0] { 1 } else { 0 })
+        d[2] = sh[2] - h[2] - (if sh[1] < h[1] { 1 } else { 0 })
+        d[3] = sh[3] - h[3] - (if sh[2] < h[2] { 1 } else { 0 })
+        // + ord(c)
+        let sum0 = d[0] + c.to_u64()
+        let carry: u64 = if sum0 < d[0] { 1 } else { 0 }
+        d[0] = sum0
+        if carry == 1 {
+            d[1] += 1
+            if d[1] == 0 {
+                d[2] += 1
+                if d[2] == 0 {
+                    d[3] += 1
+                }
+            }
+        }
+        h = d
+    }
+    let r = h[0] & 7
+    if h[3] >= 9223372036854775808 {
+        // Negative exact value: abs(h) % 8 = (8 - r) % 8
+        return (8 - r) & 7
+    }
+    r
+}
+
+priv fn filter_ascii(s: str) -> str {
+    let has_high = false
+    for c in s.chars() {
+        if c >= 128 { has_high = true; break }
+    }
+    if !has_high {
+        return s.clone()
+    }
+    let b = std.bytes.Bytes.new()
+    for c in s.chars() {
+        if c < 128 {
+            b.push_byte(c.to_u64().to_u8())
+        }
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn parse_chat_line(line: str) -> Option<ChatLine> {
+    // Port of re.match(r"^\[([^\]]+)\][;:]\s*(.*)$", line)
+    if !line.starts_with("[") {
+        return .None
+    }
+    let close = line.find("]") ?? return .None
+    if close < 2 {
+        return .None
+    }
+    let raw_username = line[1..close]
+    let rest = line[(close + 1)..line.len]
+    if !(rest.starts_with(";") || rest.starts_with(":")) {
+        return .None
+    }
+    let raw_text = rest[1..rest.len].trim()
+    let username = raw_username.trim()
+    let text = raw_text
+    if username.is_empty() || text.is_empty() {
+        return .None
+    }
+    let username = filter_ascii(username)
+    if username.is_empty() || username.len() > 50 {
+        return .None
+    }
+    let text = filter_ascii(text)
+    .Some(ChatLine { username, text })
+}
+
+pub fn html_escape(s: str) -> str {
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#x27;")
+}
+
+pub fn render_message_html(username: str, text: str) -> str {
+    let color_class = get_color_class(username)
+    let safe_user = html_escape(username)
+    let safe_text = html_escape(text)
+    "<div class=\"chat-message group relative bg-black/50 break-words text-white text-shadow-mc text-base\" data-msg><span class=\"font-bold ${color_class}\">[${safe_user}]</span>: <span>${safe_text}</span><button class=\"absolute right-0 top-0 bottom-0 text-[10px] bg-red-900/70 text-white px-2 opacity-0 group-hover:opacity-100 cursor-pointer font-minecraft h-full flex items-center\" onclick=\"this.closest('[data-msg]').remove()\">x</button></div>"
+}

@@ -1,0 +1,409 @@
+namespace coralgpt
+
+// Llama forward pass for CoralGPT-Supra-50M-merge-70 (tiny Llama):
+// 12 layers, hidden 512, 8 q heads / 4 kv heads, head_dim 64, intermediate 1408,
+// vocab 32000, tied embeddings, RoPE theta 10000, RMSNorm eps 1e-6, f16 weights.
+// Weights are safetensors (f16 storage), stored PyTorch-style [out, in].
+
+pub struct Model {
+    embed: Vec<f16>
+    layers: Vec<Layer>
+    norm: Vec<f16>           // 512
+}
+
+pub struct Layer {
+    ln1: Vec<f16>
+    ln2: Vec<f16>
+    q: Vec<f16>
+    k: Vec<f16>
+    v: Vec<f16>
+    o: Vec<f16>
+    gate: Vec<f16>
+    up: Vec<f16>
+    down: Vec<f16>
+}
+
+const LAYERS: u64 = 12
+const HIDDEN: u64 = 512
+const HEADS: u64 = 8
+const KVH: u64 = 4
+const HD: u64 = 64
+const INTER: u64 = 1408
+const VOCAB: u64 = 32000
+const KV_DIM: u64 = KVH * HD // 128
+const THETA: f32 = 10000.0
+const EPS: f32 = 0.000001
+const CACHE_CAP: u64 = 1280 // max sequence positions kept
+
+fn le_u32(view: [u8], at: u64) -> u32 {
+    view[at].to_u32() | (view[at + 1].to_u32() << 8) | (view[at + 2].to_u32() << 16) | (view[at + 3].to_u32() << 24)
+}
+
+fn le_u64(view: [u8], at: u64) -> u64 {
+    le_u32(view, at).to_u64() | (le_u32(view, at + 4).to_u64() << 32)
+}
+
+fn f32_at(view: [u8], at: u64) -> f32 {
+    std.f32.from_bits(le_u32(view, at))
+}
+
+fn f16_at(view: [u8], at: u64) -> f16 {
+    let bits: u16 = (view[at].to_u64() | (view[at + 1].to_u64() << 8)).to_u16()
+    std.f16.from_bits(bits)
+}
+
+priv fn close_map_quiet(move map: std.ReadMap) {
+    try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => {} }
+}
+
+priv fn take_tensor(mut tensors: Map<str, Vec<f16>>, key: str) -> Vec<f16> fails { std.NotFound } {
+    let .Some(v) = tensors.remove(key) else { fail std.NotFound {} }
+    v
+}
+
+pub fn Model.load(path: str) -> Model needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+    defer close_map_quiet(move map)
+    let view: [u8] = map.view_of()
+    let hlen = le_u64(view, 0)
+    let data_start = 8 + hlen
+    let c = std.json.Cursor.new(view[8..data_start])
+    let tensors: Map<str, Vec<f16>> = Map.new()
+    loop {
+        let f = c.next_field()?
+        if f is .None {
+            break
+        }
+        let .Some(f) = f else { break }
+        let name = std.text.from_utf8_slice(f.key_raw)?
+        if name == "__metadata__" {
+            continue
+        }
+        let vc = f.value
+        let offs = vc.field("data_offsets")?
+        let oe = offs.next_elem()?
+        let .Some(o0) = oe else { fail std.Malformed { at: 0 } }
+        let start = o0.as_u64()?
+        let oe2 = offs.next_elem()?
+        let .Some(o1) = oe2 else { fail std.Malformed { at: 0 } }
+        let end = o1.as_u64()?
+        let src = view[data_start + start..data_start + end]
+        let n = (end - start) / 2
+        let t = read_tensor(src, n)?
+        tensors.insert(name, move t)
+    }
+    let embed: Vec<f16> = []
+    let norm: Vec<f16> = []
+    let layers: Vec<Layer> = []
+    for li in 0..LAYERS {
+        let p = "model.layers.${li}."
+        layers.push(Layer {
+            ln1: take_tensor(mut tensors, "${p}input_layernorm.weight")?
+            ln2: take_tensor(mut tensors, "${p}post_attention_layernorm.weight")?
+            q: take_tensor(mut tensors, "${p}self_attn.q_proj.weight")?
+            k: take_tensor(mut tensors, "${p}self_attn.k_proj.weight")?
+            v: take_tensor(mut tensors, "${p}self_attn.v_proj.weight")?
+            o: take_tensor(mut tensors, "${p}self_attn.o_proj.weight")?
+            gate: take_tensor(mut tensors, "${p}mlp.gate_proj.weight")?
+            up: take_tensor(mut tensors, "${p}mlp.up_proj.weight")?
+            down: take_tensor(mut tensors, "${p}mlp.down_proj.weight")?
+        })
+    }
+    embed = take_tensor(mut tensors, "model.embed_tokens.weight")?
+    norm = take_tensor(mut tensors, "model.norm.weight")?
+    Model { embed, layers, norm }
+}
+
+priv fn read_tensor(src: [u8], n: u64) -> Vec<f16> fails { std.Malformed } {
+    let out: Vec<f16> = std.Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(f16_at(src, i * 2))
+    }
+    out
+}
+
+pub struct Cache {
+    k: Vec<f32> // LAYERS * CACHE_CAP * KV_DIM
+    v: Vec<f32>
+}
+
+pub fn Cache.new() -> Cache {
+    let n = LAYERS * CACHE_CAP * KV_DIM
+    Cache { k: std.Vec.filled(n, 0.0), v: std.Vec.filled(n, 0.0) }
+}
+
+fn rmsnorm(mut out: Vec<f32>, x: [f32], w: [f16]) {
+    let sum: f32 = 0.0
+    for i in 0..x.len {
+        sum += x[i] * x[i]
+    }
+    let scale = std.f32.from_bits(0x3F800000) / std.f32.sqrt(sum / HIDDEN.to_f32() + EPS)
+    for i in 0..x.len {
+        out.push(x[i] * scale * w[i].to_f32())
+    }
+}
+
+// F16C loads and four independent AVX2 FMA chains, accumulating in f32.
+fn mac(w: [f16], x: [f32], base: u64, i: u64, acc: simd<f32, 8>) -> simd<f32, 8> {
+    let v = std.simd.f16x8.to_f32(std.simd.f16x8.load_slice(w, base + i))
+    std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(x, i), acc)
+}
+
+fn matvec(mut out: Vec<f32>, w: [f16], rows: u64, cols: u64, x: [f32]) {
+    assert cols % 32 == 0
+    for o in 0..rows {
+        let base = o * cols
+        let a = std.simd.f32x8.splat(0.0)
+        let b = a
+        let c = a
+        let d = a
+        let i: u64 = 0
+        while i < cols {
+            a = mac(w, x, base, i, a)
+            b = mac(w, x, base, i + 8, b)
+            c = mac(w, x, base, i + 16, c)
+            d = mac(w, x, base, i + 24, d)
+            i += 32
+        }
+        out.push(std.simd.f32x8.reduce_add((a + b) + (c + d)))
+    }
+}
+
+fn rope_inplace(mut v: Vec<f32>, n_heads: u64, pos: u64) {
+    for j in 0..(HD / 2) {
+        let inv = std.f32.pow(THETA, (-2.0 * j.to_f32() / HD.to_f32()))
+        let ang = pos.to_f32() * inv
+        let cs = std.f32.cos(ang)
+        let sn = std.f32.sin(ang)
+        for h in 0..n_heads {
+            let i1 = h * HD + j
+            let i2 = i1 + HD / 2
+            let a = v[i1]
+            let b = v[i2]
+            v[i1] = a * cs - b * sn
+            v[i2] = b * cs + a * sn
+        }
+    }
+}
+
+fn silu(x: f32) -> f32 {
+    x * (std.f32.from_bits(0x3F800000) / (std.f32.from_bits(0x3F800000) + std.f32.exp(-x)))
+}
+
+// One token forward. pos = this token's index (0-based). Returns full logits.
+pub fn forward(m: Model, mut cache: Cache, token: u64, pos: u64) -> Vec<f32> fails { std.NotFound } {
+    forward_step(m, mut cache, token, pos, true)?
+}
+
+pub fn forward_step(m: Model, mut cache: Cache, token: u64, pos: u64, output: bool) -> Vec<f32> fails { std.NotFound } {
+    if pos >= CACHE_CAP || token >= VOCAB {
+        fail std.NotFound {}
+    }
+    let x: Vec<f32> = []
+    {
+        let row = m.embed[token * HIDDEN..(token + 1) * HIDDEN]
+        for v in row {
+            x.push(v.to_f32())
+        }
+    }
+    let hn: Vec<f32> = []
+    let q: Vec<f32> = []
+    let proj: Vec<f32> = []
+    let att_out: Vec<f32> = []
+    let scores: Vec<f32> = []
+    let mlp_h: Vec<f32> = []
+    for li in 0..LAYERS {
+        let layer = m.layers[li]
+        hn.clear()
+        rmsnorm(mut hn, x.view_of(), layer.ln1.view_of())
+        // q, k, v projections
+        q.clear()
+        matvec(mut q, layer.q.view_of(), HIDDEN, HIDDEN, hn.view_of())
+        let k_off = li * CACHE_CAP * KV_DIM + pos * KV_DIM
+        {
+            let kv: Vec<f32> = []
+            matvec(mut kv, layer.k.view_of(), KV_DIM, HIDDEN, hn.view_of())
+            rope_inplace(mut kv, KVH, pos)
+            for i in 0..KV_DIM {
+                cache.k[k_off + i] = kv[i]
+            }
+            // reuse kv buffer for v
+            kv.clear()
+            matvec(mut kv, layer.v.view_of(), KV_DIM, HIDDEN, hn.view_of())
+            for i in 0..KV_DIM {
+                cache.v[k_off + i] = kv[i]
+            }
+        }
+        rope_inplace(mut q, HEADS, pos)
+        // write k/v done above; attention over cached positions
+        att_out.clear()
+        for i in 0..HIDDEN {
+            att_out.push(0.0)
+        }
+        for h in 0..HEADS {
+            scores.clear()
+            let kvh = h / 2
+            let qh = q[h * HD..(h + 1) * HD]
+            let maxs: f32 = -3.0e38
+            for t in 0..(pos + 1) {
+                let kt = li * CACHE_CAP * KV_DIM + t * KV_DIM + kvh * HD
+                let sum8 = std.simd.f32x8.splat(0.0)
+                for block in 0..8 {
+                    let q8 = std.simd.f32x8.load_slice(qh, block * 8)
+                    let k8 = std.simd.f32x8.load_slice(cache.k.view_of(), kt + block * 8)
+                    sum8 = std.simd.f32x8.fma(q8, k8, sum8)
+                }
+                let s = std.simd.f32x8.reduce_add(sum8) / 8.0
+                scores.push(s)
+                if s > maxs {
+                    maxs = s
+                }
+            }
+            let sum: f32 = 0.0
+            for t in 0..(pos + 1) {
+                let e = std.f32.exp(scores[t] - maxs)
+                scores[t] = e
+                sum += e
+            }
+            // weighted v sum into att_out
+            for t in 0..(pos + 1) {
+                let wgt = scores[t] / sum
+                let vt = li * CACHE_CAP * KV_DIM + t * KV_DIM + kvh * HD
+                let w8 = std.simd.f32x8.splat(wgt)
+                for block in 0..8 {
+                    let at = h * HD + block * 8
+                    let old = std.simd.f32x8.load_slice(att_out.view_of(), at)
+                    let val = std.simd.f32x8.load_slice(cache.v.view_of(), vt + block * 8)
+                    let result = std.simd.f32x8.fma(w8, val, old)
+                    let dst = att_out.view_of_mut()
+                    std.simd.f32x8.store_slice(result, mut dst, at)
+                }
+            }
+        }
+        proj.clear()
+        matvec(mut proj, layer.o.view_of(), HIDDEN, HIDDEN, att_out.view_of())
+        for i in 0..HIDDEN {
+            x[i] += proj[i]
+        }
+        // MLP
+        hn.clear()
+        rmsnorm(mut hn, x.view_of(), layer.ln2.view_of())
+        mlp_h.clear()
+        matvec(mut mlp_h, layer.gate.view_of(), INTER, HIDDEN, hn.view_of())
+        proj.clear()
+        matvec(mut proj, layer.up.view_of(), INTER, HIDDEN, hn.view_of())
+        for i in 0..INTER {
+            mlp_h[i] = silu(mlp_h[i]) * proj[i]
+        }
+        proj.clear()
+        matvec(mut proj, layer.down.view_of(), HIDDEN, INTER, mlp_h.view_of())
+        for i in 0..HIDDEN {
+            x[i] += proj[i]
+        }
+    }
+    if !output { return [] }
+    hn.clear()
+    rmsnorm(mut hn, x.view_of(), m.norm.view_of())
+    let logits: Vec<f32> = std.Vec.with_capacity(VOCAB)
+    matvec(mut logits, m.embed.view_of(), VOCAB, HIDDEN, hn.view_of())
+    logits
+}
+
+pub struct Rng {
+    state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng {
+    Rng { state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+}
+
+@overflow(wrap)
+pub fn next(mut r: Rng) -> u64 {
+    let x = r.state
+    let x = x ^ (x >> 12)
+    let x = x ^ (x << 25)
+    let x = x ^ (x >> 27)
+    r.state = x
+    x * 0x2545F4914F6CDD1D
+}
+
+pub struct Sampler {
+    pub temperature: f64
+    pub top_p: f64
+    pub top_k: u64
+}
+
+struct Scored {
+    idx: u64
+    w: f32
+}
+
+// temperature <= 0 -> greedy argmax; else seeded temperature/top_k/top_p sampling.
+pub fn sample(mut r: Rng, logits: [f32], s: Sampler) -> u64 fails { std.NotFound } {
+    if s.temperature <= 0.0 {
+        let best: u64 = 0
+        let bv: f32 = -3.0e38
+        for i in 0..logits.len {
+            if logits[i] > bv {
+                bv = logits[i]
+                best = i
+            }
+        }
+        return best
+    }
+    let k = if s.top_k == 0 || s.top_k > VOCAB { VOCAB } else { s.top_k }
+    let pool: Vec<Scored> = []
+    // Maintain the best k in descending order; ties retain token order.
+    for i in 0..logits.len {
+        let v = logits[i]
+        if pool.len() == k && v <= pool[k - 1].w { continue }
+        if pool.len() < k { pool.push(Scored { idx: i, w: v }) }
+        let j = pool.len() - 1
+        while j > 0 && pool[j - 1].w < v {
+            let prev = pool.get(j - 1)?
+            pool[j] = prev
+            j -= 1
+        }
+        pool[j] = Scored { idx: i, w: v }
+    }
+    // softmax with temperature, then top-p truncation
+    let t: f32 = s.temperature.to_f32()
+    let maxs: f32 = pool.get(0)?.w
+    let sum: f32 = 0.0
+    for p in pool.view_of() {
+        let e = std.f32.exp((p.w - maxs) / t)
+        let _ = p
+        sum += e
+    }
+    let probs: Vec<f32> = []
+    for p in pool.view_of() {
+        probs.push(std.f32.exp((p.w - maxs) / t) / sum)
+    }
+    let keep: u64 = if s.top_p <= 0.0 || s.top_p >= 1.0 {
+        k
+    } else {
+        let cum: f32 = 0.0
+        let n: u64 = 0
+        for p in probs.view_of() {
+            cum += p
+            n += 1
+            if cum >= s.top_p.to_f32() {
+                break
+            }
+        }
+        if n == 0 { 1 } else { n }
+    }
+    let kept_sum: f32 = 0.0
+    for i in 0..keep {
+        kept_sum += probs[i]
+    }
+    let u: f64 = (next(mut r) >> 11).to_f64() / 9007199254740992.0
+    let cum: f32 = 0.0
+    for i in 0..keep {
+        cum += probs[i] / kept_sum
+        if u.to_f32() < cum {
+            return pool.get(i)?.idx
+        }
+    }
+    pool.get(keep - 1)?.idx
+}

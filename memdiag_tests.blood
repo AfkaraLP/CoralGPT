@@ -1,0 +1,17 @@
+namespace coralgpt
+
+// Regression guard: Model.load must retain ~the f16 weights (~100 MiB), not
+// double that. A jump above 130 MiB means tensors are being cloned (e.g.
+// Map.get instead of remove) instead of moved into the Model.
+test "model load heap budget" {
+    let m = provide { std.sys.Host } {
+        let before = std.perf.heap_bytes()
+        let model = load_model()?
+        let after = std.perf.heap_bytes()
+        let delta = after - before
+        assert delta > 95_000_000
+        assert delta < 130_000_000
+        model
+    }
+    let _ = m
+}

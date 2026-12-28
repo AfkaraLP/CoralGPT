@@ -1,0 +1,47 @@
+namespace coralgpt
+
+// Greedy-parity acceptance test against the torch fp32 reference.
+// Prompt "[Kai]: hi" -> ids [63, 47, 2321, 65, 30, 300, 77]; the first
+// generated step reads logits at the LAST prompt position (pos 6).
+// Reference greedy 8 steps: [203, 63, 47, 2321, 65, 30, 667, 417].
+// Reference logits[0:6] at the generation position:
+// [-9.0629, -9.0603, -9.0605, -9.0592, -9.0602, 3.6876].
+
+const SNAP: str = "/home/afkara/.cache/huggingface/hub/models--AfkaraLP--CoralGPT-Supra-50M-merge-70/snapshots/local-f16"
+
+fn load_model() -> Model needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    Model.load("${SNAP}/model.safetensors")?
+}
+
+test "greedy parity with torch fp32" {
+    let m = provide { std.sys.Host } { load_model()? }
+    let cache = Cache.new()
+    let prompt: Vec<u64> = [63, 47, 2321, 65, 30, 300, 77]
+    let cur: Vec<u64> = []
+    let latest: Vec<f32> = []
+    for i in 0..prompt.len() {
+        let id = prompt.get(i)?
+        let logits = forward(m, mut cache, id, i)?
+        if i == prompt.len() - 1 {
+            // reference logits[0:6] at the generation position, rounded to 4 decimals
+            let want: Vec<f32> = [-9.0629, -9.0603, -9.0605, -9.0592, -9.0602, 3.6876]
+            for j in 0..6 {
+                let diff = logits.get(j)? - want.get(j)?
+                let adiff = if diff < 0.0 { 0.0 - diff } else { diff }
+                assert adiff < 0.02
+            }
+        }
+        cur.push(id)
+        latest = logits
+    }
+    let got: Vec<u64> = []
+    for step in 0..8 {
+        let pos = prompt.len() + step
+        let nxt = sample(mut Rng.new(1), latest.view_of(), Sampler { temperature: 0.0, top_p: 1.0, top_k: 0 })?
+        got.push(nxt)
+        cur.push(nxt)
+        latest = forward(m, mut cache, nxt, pos)?
+    }
+    let want: Vec<u64> = [203, 63, 47, 2321, 65, 30, 667, 417]
+    assert got == want
+}

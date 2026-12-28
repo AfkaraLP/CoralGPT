@@ -1,0 +1,44 @@
+namespace coralgpt.bench
+
+// Standalone throughput benchmark: load the model, encode a prompt,
+// generate 64 sampled tokens (temp 0.8, top_p 0.9, top_k 40), print tok/s.
+
+const MODEL_SNAP: str = "/home/afkara/.cache/huggingface/hub/models--AfkaraLP--CoralGPT-Supra-50M-merge-70/snapshots/a7b964fb0557486fc80a299e5931f16ba610bc60"
+const N: u64 = 64
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    let t0 = std.perf.now_ns()
+    let model = coralgpt.Model.load("${MODEL_SNAP}/model.safetensors")?
+    let tok = coralgpt.Tokenizer.load("${MODEL_SNAP}/tokenizer.json")?
+    let t_load = std.perf.now_ns()
+    let st = coralgpt.AppState { model, tok, statics: Map.new() }
+    let prompt = coralgpt.encode(st.tok, "[Kai]: anyone online?\n[Bea]: yeah whats up\n[Kai]:")
+    let cache = coralgpt.Cache.new()
+    let sampler = coralgpt.Sampler { temperature: 0.8, top_p: 0.9, top_k: 40 }
+    let rng = coralgpt.Rng.new(12345)
+    let logits = try { coralgpt.forward(st.model, mut cache, prompt.get(0)?, 0)? } catch { std.NotFound { .. } => return 1 }
+    let pos: u64 = 1
+    while pos < prompt.len() {
+        logits = coralgpt.forward_step(st.model, mut cache, prompt.get(pos)?, pos, pos + 1 == prompt.len())?
+        pos += 1
+    }
+    let t_decode = std.perf.now_ns()
+    let generated: u64 = 0
+    let last: u64 = 0
+    loop {
+        let nxt = try { coralgpt.sample(mut rng, logits.view_of(), sampler)? } catch { std.NotFound { .. } => return 1 }
+        last = nxt
+        generated += 1
+        if generated >= N {
+            break
+        }
+        logits = try { coralgpt.forward(st.model, mut cache, nxt, pos)? } catch { std.NotFound { .. } => return 1 }
+        pos += 1
+    }
+    let t1 = std.perf.now_ns()
+    let load_ms = (t_load - t0) / 1000000
+    let pre_ms = (t_decode - t_load) / 1000000
+    let gen_ms = (t1 - t_load) / 1000000
+    std.sys.Stdio.eprintln("load=${load_ms}ms prefill=${pre_ms}ms total=${gen_ms}ms tokens=${generated} last=${last}")
+    0
+}

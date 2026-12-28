@@ -1,0 +1,144 @@
+namespace coralgpt
+
+fn tok() -> Tokenizer needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, regex.Refused } {
+    Tokenizer.load("/home/afkara/.cache/huggingface/hub/models--AfkaraLP--CoralGPT-Supra-50M-merge-70/snapshots/a7b964fb0557486fc80a299e5931f16ba610bc60/tokenizer.json")?
+}
+
+test "ground truth case 0" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "[Kai]: hi there"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [63, 47, 2321, 65, 30, 300, 77, 639]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 1" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "[Alex]: anyone online?\n[Bea]: yeah what's up\n[Kai]:"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [63, 23056, 65, 30, 4376, 2504, 35, 203, 63, 4056, 69, 65, 30, 7511, 1176, 737, 557, 621, 203, 63, 47, 2321, 65, 30]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 2" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "Steve_2010: let's gooo!!"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [16505, 308, 67, 8810, 30, 1681, 557, 649, 5062, 8998]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 3" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "  leading spaces\tand a tab\n"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [225, 3111, 6969, 202, 424, 262, 9157, 203]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 4" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "emoji test \u{1f600}\u{1f680} done"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [407, 83, 9313, 1094, 17211, 251, 227, 13921, 253, 227, 2082]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 5" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "unicode \u{e9}\u{e8}\u{fc}\u{f6}\u{df} \u{2728} done"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [436, 294, 1891, 28204, 10232, 6016, 6705, 132, 258, 4096, 255, 106, 2082]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 6" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "mixed123 numbers456 and !!!punct???"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [81, 13288, 24553, 2790, 4409, 26, 292, 225, 25340, 84, 8407, 16628, 35]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 7" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "x"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [92]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 9" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "a b  c   d    e"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [69, 282, 225, 273, 225, 225, 295, 225, 225, 225, 304]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 10" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "[user]: caf\u{e9} m\u{f6}chte nach hause"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [63, 15485, 65, 30, 22520, 2512, 291, 6705, 329, 658, 311, 550, 396, 1511]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 11" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "don't won't can't we're they've I'll he'd it's"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [11179, 1426, 3640, 1426, 417, 1426, 386, 3386, 496, 5176, 341, 4922, 378, 8797, 360, 557]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "ground truth case 12" {
+    let t = provide { std.sys.Host } { tok()? }
+    let text = "~~~~~~~~~~~~~~~~ path/to/file :::: (((( )))) 1234567890"
+    let ids = encode(t, text)
+    let want: Vec<u64> = [98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 2374, 19, 1467, 19, 20585, 3561, 22360, 30, 367, 12, 12, 12, 8046, 13224, 13, 24305, 4409, 26, 4512, 4142]
+    assert ids == want
+    assert decode(t, ids.view_of())? == text
+}
+
+
+test "per token decode matches chunks" {
+    let t = provide { std.sys.Host } { tok()? }
+    let ids: Vec<u64> = [63, 47, 2321, 65, 30, 300, 77, 639]
+    let parts: Vec<str> = []
+    for id in ids.view_of() {
+        parts.push(decode(t, [id])?)
+    }
+    assert std.text.join(parts, "") == "[Kai]: hi there"
+}
+
+
+test "decode specials are literal" {
+    let t = provide { std.sys.Host } { tok()? }
+    assert decode(t, [0])? == "<s>"
+    assert decode(t, [1])? == "<pad>"
+    assert decode(t, [2])? == "</s>"
+    assert decode(t, [3])? == "<unk>"
+}

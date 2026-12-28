@@ -1,0 +1,20 @@
+namespace coralgpt
+
+const MODEL_SNAP: str = "/home/afkara/.cache/huggingface/hub/models--AfkaraLP--CoralGPT-Supra-50M-merge-70/snapshots/local-f16"
+
+pub fn main() -> u8 fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let port: u16 = if args.len() > 0 && args[0] == "--staging" { 18099 } else { 8111 }
+        let statics = load_statics()?
+        let model = Model.load("${MODEL_SNAP}/model.safetensors")?
+        let tok = Tokenizer.load("${MODEL_SNAP}/tokenizer.json")?
+        let st = AppState { model, tok, statics }
+        let server = Server { state: move st, jobs: [] }
+        let listener = http.listen(port)?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.eprintln("coralgpt-blood: listening on 127.0.0.1:${port}")
+        serve(listener, mut server)?
+    }
+    0
+}

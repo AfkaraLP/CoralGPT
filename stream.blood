@@ -1,0 +1,82 @@
+namespace coralgpt
+
+// Advance at most one token per live request per reactor turn. Keep a
+// separate KV cache and RNG for each connection, never clone the model.
+struct Job {
+    id: http.ConnId
+    prompt: Vec<u64>
+    pos: u64
+    token: u64
+    generated: u64
+    cache: Cache
+    rng: Rng
+    buf: str
+    emitted: Set<str>
+    done: bool
+}
+
+fn start_job(id: http.ConnId, tok: Tokenizer, req: ChatRequest) -> Job {
+    let seed: u64 = match req.seed {
+        .Some(s) => (s & 0xFFFFFFFF).to_u64()
+        .None => std.perf.now_ns() & 0xFFFFFFFF
+    }
+    let prompt = encode(tok, build_prompt(req.messages.view_of()))
+    // Reserve room for the entire reply, dropping oldest context first.
+    let limit = CACHE_CAP - 240
+    let pos = if prompt.len() > limit { prompt.len() - limit } else { 0 }
+    let kept: Vec<u64> = []
+    for i in pos..prompt.len() { kept.push(prompt[i]) }
+    Job { id, prompt: move kept, pos: 0, token: 0, generated: 0,
+          cache: Cache.new(), rng: Rng.new(seed), buf: "", emitted: Set.new(), done: false }
+}
+
+fn step(st: AppState, mut j: Job) fails { std.NotFound, std.Malformed } {
+    if j.prompt.len() == 0 { j.done = true; return }
+    let token = if j.pos < j.prompt.len() { j.prompt[j.pos] } else { j.token }
+    let output = j.pos + 1 >= j.prompt.len()
+    let logits = forward_step(st.model, mut j.cache, token, j.pos, output)?
+    j.pos += 1
+    if !output { return }
+    let sampler = Sampler { temperature: 0.8, top_p: 0.90, top_k: 40 }
+    j.token = sample(mut j.rng, logits.view_of(), sampler)?
+    j.generated += 1
+    if j.token == 2 { j.done = true; return }
+    let text = decode(st.tok, [j.token])?
+    j.buf.push(text)
+    j.done = j.generated >= 240 || check_special_char_repetition(text)
+}
+
+fn advance(st: AppState, mut jobs: Vec<Job>, mut r: http.Reactor, sockets: http.SocketTransport, ms: u64) needs { std.sys.Net, std.sys.Poll } fails { std.NotFound } {
+    let n = jobs.len()
+    for _i in 0..n {
+        let j = jobs.remove(0)?
+        if !r.is_stream_alive(j.id) { continue }
+        if j.done {
+            if (r.stream_queued(j.id) ?? 0) == 0 {
+                let _ = r.close_stream_sockets(sockets, j.id)
+            } else { jobs.push(move j) }
+            continue
+        }
+        try { step(st, mut j)? } catch {
+            std.NotFound { .. } => { j.done = true }
+            std.Malformed { .. } => { j.done = true }
+        }
+        loop {
+            let nl = try { j.buf.find("\n")? } catch { std.NotFound { .. } => {
+                if !j.done || j.buf.is_empty() { break }
+                j.buf.len()
+            }}
+            let line = j.buf[0..nl].trim().clone()
+            j.buf = if nl == j.buf.len() { "" } else { j.buf[nl + 1..j.buf.len()].clone() }
+            if parse_chat_line(line) is .Some(cl) {
+                if !j.emitted.contains(line) {
+                    j.emitted.insert(move line)
+                    let html = render_message_html(cl.username, cl.text)
+                    let _ = r.push_sse_sockets(sockets, j.id, "message", "", html, ms)
+                }
+            }
+        }
+        if j.done { let _ = r.push_sse_sockets(sockets, j.id, "done", "", "", ms) }
+        jobs.push(move j)
+    }
+}
